@@ -1,3 +1,6 @@
+> [!NOTE]
+> **This fork adds token-level surprisal with Fish-Speech 1.5.** [tools/llama/npy_surprisal.py](tools/llama/npy_surprisal.py) computes the surprisal of every VQ frame and transcript token of a folder of `.npy` codes and `.lab` transcripts, and aligns them to time. See **[SURPRISAL.md](SURPRISAL.md)** for how to use it.
+
 <div align="center">
 <h1>Fish Speech</h1>
 
