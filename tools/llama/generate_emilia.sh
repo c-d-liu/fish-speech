@@ -12,7 +12,8 @@
 #
 #     PYTHON=.venv/bin/python PARTITION=gpu GRES=gpu:a100:1 TIME=04:00:00 MEM=48G CPUS=4 MAIL_USER=you@example.org
 #
-# PYTHON defaults to the python on your PATH, so activate the environment first or set PYTHON.
+# PYTHON defaults to .venv/bin/python of the fish-speech folder, the environment of `uv sync`, and without it
+# to the python on your PATH.
 
 set -euo pipefail
 
@@ -41,17 +42,34 @@ fi
 # ----------------------------------------------------------------------------
 # On the login node: check and submit
 # ----------------------------------------------------------------------------
+# The job may not have the same PATH or folder, so PYTHON becomes an absolute path. Not with realpath: the python
+# of a venv is a symlink, and the interpreter it points to does not see the packages of the venv
+absolute() {
+    if [[ "$1" == */* ]]; then
+        echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+    else
+        command -v "$1"
+    fi
+}
+if [[ -n "$PYTHON" ]]; then
+    PYTHON="$(absolute "$PYTHON" || true)"  # relative to the folder the script was started from
+fi
+
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 cd "$(dirname "$script")/../.."
 
 if [[ -z "$PYTHON" ]]; then
-    PYTHON="$(command -v python || true)"
+    if [[ -x .venv/bin/python ]]; then
+        PYTHON="$PWD/.venv/bin/python"  # made by uv sync
+    else
+        PYTHON="$(command -v python || true)"
+    fi
 fi
 if [[ -z "$PYTHON" || ! -x "$PYTHON" ]]; then
-    echo "No Python found, activate the environment or set PYTHON" >&2
+    echo "No Python found: run uv sync, activate an environment or set PYTHON" >&2
     exit 1
 fi
-PYTHON="$(realpath "$PYTHON")"  # the job may not have the same PATH
+echo "Python: $PYTHON"
 export PYTHON
 
 # Fails here, and not after waiting in the queue, on a wrong path or argument. Reads the protos, but loads no model
