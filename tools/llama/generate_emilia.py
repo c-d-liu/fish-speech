@@ -13,8 +13,9 @@ Run it from the fish-speech folder, on a GPU:
     python tools/llama/generate_emilia.py --run results/emilia_en_9ep --num-speakers 20 \
         --checkpoints results/emilia_en_9ep/checkpoints/best/step_000009250.ckpt
 
-    srun --partition=gpu --gres=gpu:a100:1 --mem=48G --time=02:00:00 \
-        .venv/bin/python tools/llama/generate_emilia.py --run results/emilia_en_9ep
+On SLURM, generate_emilia.sh checks the setup on the login node and submits the job:
+
+    bash tools/llama/generate_emilia.sh --run results/emilia_en_9ep
 
 Without --checkpoints every .ckpt under <run>/checkpoints is used. The model config and tokenizer are read
 from <run>/model, which train_from_scratch.py writes. Output, in <run>/samples unless --output is given:
@@ -276,9 +277,10 @@ def write_index(output: Path, clips: list[dict], tags: list[str], results: dict)
 @click.option("--device", default="cuda")
 @click.option("--half/--no-half", default=False, help="float16 instead of bfloat16")
 @click.option("--compile/--no-compile", default=False)
+@click.option("--check", is_flag=True, help="Check the paths and choose the clips, without loading a model")
 def main(run, checkpoints, model_dir, data, splits, num_speakers, prompt_seconds, target_seconds, output,
          codec_checkpoint, max_new_tokens, top_p, repetition_penalty, temperature, iterative_prompt,
-         chunk_length, seed, device, half, compile):
+         chunk_length, seed, device, half, compile, check):
     model_dir = model_dir or run / "model"
     output = output or run / "samples"
     checkpoints = list(checkpoints) or find_checkpoints(run)
@@ -294,7 +296,12 @@ def main(run, checkpoints, model_dir, data, splits, num_speakers, prompt_seconds
     clips = []
     for split in splits.split(","):
         clips += choose_clips(data, split, num_speakers, rng, prompt_seconds, target_seconds)
+    if not clips:
+        raise click.ClickException(f"No usable clip pairs in {data} for --splits {splits}")
     logger.info(f"{len(clips)} clips, {len(checkpoints)} checkpoints: {', '.join(tags)}")
+    if check:
+        logger.info(f"Check passed, output would go to {output}")
+        return
 
     output.mkdir(parents=True, exist_ok=True)
     (output / "references").mkdir(exist_ok=True)
