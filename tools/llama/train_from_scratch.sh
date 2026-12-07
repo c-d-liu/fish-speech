@@ -38,15 +38,23 @@ export NCCL_IB_DISABLE="${NCCL_IB_DISABLE:-1}"
 export NCCL_DEBUG="${NCCL_DEBUG:-INFO}"
 
 # ----------------------------------------------------------------------------
-# In the job: one process per GPU
+# In the job: one task per node
 # ----------------------------------------------------------------------------
+# fish_speech/train.py removes SLURM_NTASKS, so Lightning does not use the SLURM tasks: it starts one process
+# per GPU of its node itself. One task per GPU would start a full training per task, all on the same GPUs.
+# The nodes find each other through MASTER_ADDR, MASTER_PORT and NODE_RANK.
 if [[ -n "${TRAIN_IN_JOB:-}" ]]; then
-    echo "$(date '+%F %T') job $SLURM_JOB_ID on $SLURM_JOB_NODELIST: $SLURM_NTASKS tasks"
+    echo "$(date '+%F %T') job $SLURM_JOB_ID on $SLURM_JOB_NODELIST: $SLURM_NTASKS task(s)"
     export PYTHONUNBUFFERED=1
     export SRUN_CPUS_PER_TASK="$SLURM_CPUS_PER_TASK"  # srun does not inherit --cpus-per-task since SLURM 22.05
+    MASTER_ADDR="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)"
+    export MASTER_ADDR
+    export MASTER_PORT=$(( 20000 + SLURM_JOB_ID % 20000 ))
 
     status=0
-    srun --kill-on-bad-exit=1 "$PYTHON" tools/llama/train_from_scratch.py "$@" || status=$?
+    srun --kill-on-bad-exit=1 \
+        bash -c 'NODE_RANK="$SLURM_NODEID" exec "$0" "$@"' \
+        "$PYTHON" tools/llama/train_from_scratch.py "$@" || status=$?
     echo "$(date '+%F %T') training exited with $status"
 
     # Finished: the queued jobs of the chain are not needed. After a failure they resume the training,
@@ -130,9 +138,9 @@ options=(
     --partition="$PARTITION"
     --time="$TIME"
     --nodes="$NODES"
-    --ntasks-per-node="$GPUS"
+    --ntasks-per-node=1
     --gpus-per-node="$GPUS"
-    --cpus-per-task="$CPUS_PER_GPU"
+    --cpus-per-task="$(( GPUS * CPUS_PER_GPU ))"
     --mem="$MEM"
     --dependency=singleton
     --chdir="$PWD"

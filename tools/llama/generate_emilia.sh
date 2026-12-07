@@ -72,6 +72,13 @@ fi
 echo "Python: $PYTHON"
 export PYTHON
 
+if ! "$PYTHON" -c "import click, torch, torchaudio, soundfile, fish_speech" 2> /dev/null; then
+    echo "$PYTHON does not have the packages of fish-speech:" >&2
+    "$PYTHON" -c "import click, torch, torchaudio, soundfile, fish_speech" 2>&1 | tail -n 1 >&2 || true
+    echo "Run 'uv sync --extra stable' in $PWD (torchaudio is in the extra), or set PYTHON" >&2
+    exit 1
+fi
+
 # Fails here, and not after waiting in the queue, on a wrong path or argument. Reads the protos, but loads no model
 "$PYTHON" tools/llama/generate_emilia.py "$@" --check
 
