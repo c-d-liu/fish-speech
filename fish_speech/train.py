@@ -100,11 +100,17 @@ def train(cfg: DictConfig) -> tuple[dict, dict]:
         # resume weights only is disabled for auto-resume
         if cfg.get("resume_weights_only") and auto_resume is False:
             log.info("Resuming weights only!")
-            ckpt = torch.load(ckpt_path, map_location=model.device)
+            # Lightning checkpoints hold more than tensors, which torch >= 2.6 refuses by default
+            ckpt = torch.load(ckpt_path, map_location=model.device, weights_only=False)
             if "state_dict" in ckpt:
                 ckpt = ckpt["state_dict"]
             err = model.load_state_dict(ckpt, strict=False)
             log.info(f"Error loading state dict: {err}")
+
+            # A missing parameter would silently stay randomly initialised
+            parameters = {name for name, _ in model.named_parameters()}
+            if missing := [k for k in err.missing_keys if k in parameters]:
+                raise RuntimeError(f"{ckpt_path} has no weights for {missing[:5]}")
             ckpt_path = None
 
         trainer.fit(model=model, datamodule=datamodule, ckpt_path=ckpt_path)

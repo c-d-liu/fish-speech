@@ -5,6 +5,7 @@
 # overrides, passed on to train_from_scratch.py:
 #
 #     bash tools/llama/train_from_scratch.sh project=emilia_en_9ep
+#     CONFIG=text2semantic_finetune_de bash tools/llama/train_from_scratch.sh   # from the English weights
 #
 # A job is limited to 5 days, so CHAIN jobs are queued one after the other (--dependency=singleton). Each
 # one resumes from the latest checkpoint in results/<project>/checkpoints, the jobs that are still queued
@@ -13,6 +14,7 @@
 # Settings, in the environment:
 #
 #     NODES=1 GPUS=2 CHAIN=3 PARTITION=gpu-big TIME=5-00:00:00 MEM=500G CPUS_PER_GPU=8 MAIL_USER=you@example.org
+#     CONFIG=text2semantic_pretrain   (a config in fish_speech/configs)
 #
 # NODES=2 trains on 2 nodes with GPUS each. trainer.num_nodes is set from NODES, and unless it is given,
 # trainer.accumulate_grad_batches is scaled so that an optimizer step stays at the 1M tokens of the config.
@@ -23,6 +25,7 @@
 set -euo pipefail
 
 export PYTHON="${PYTHON:-}"                     # default: .venv of my-dual-ar-tts, two folders up
+export CONFIG="${CONFIG:-text2semantic_pretrain}"  # in fish_speech/configs, without .yaml
 NODES="${NODES:-1}"
 GPUS="${GPUS:-2}"                               # per node
 CHAIN="${CHAIN:-3}"                             # jobs queued after each other, unused ones are cancelled
@@ -51,7 +54,7 @@ if [[ -n "${TRAIN_IN_JOB:-}" ]]; then
 
     status=0
     if (( SLURM_JOB_NUM_NODES == 1 )); then
-        "$PYTHON" tools/llama/train_from_scratch.py "$@" || status=$?
+        "$PYTHON" tools/llama/train_from_scratch.py --config-name "$CONFIG" "$@" || status=$?
     else
         MASTER_ADDR="$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n 1)"
         export MASTER_ADDR
@@ -61,7 +64,7 @@ if [[ -n "${TRAIN_IN_JOB:-}" ]]; then
         # Without binding: with 2 threads per core, srun cannot bind one task to all CPUs of the node
         srun --kill-on-bad-exit=1 --cpu-bind=none \
             bash -c 'NODE_RANK="$SLURM_NODEID" exec "$0" "$@"' \
-            "$PYTHON" tools/llama/train_from_scratch.py "$@" || status=$?
+            "$PYTHON" tools/llama/train_from_scratch.py --config-name "$CONFIG" "$@" || status=$?
     fi
     echo "$(date '+%F %T') training exited with $status after $(( (SECONDS - start) / 60 )) min"
 
@@ -105,6 +108,7 @@ set -- "${overrides[@]}" "$@"
 # step and the tokens per optimizer step
 read -r project max_steps tokens_per_step < <("$PYTHON" - "$world_size" "$@" <<'EOF' | tail -n 1
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -116,7 +120,7 @@ spec.loader.exec_module(module)
 
 gpus, overrides = int(sys.argv[1]), sys.argv[2:]
 with initialize_config_dir(str(Path("fish_speech/configs").resolve()), version_base="1.3"):
-    cfg = compose("text2semantic_pretrain", overrides=overrides)
+    cfg = compose(os.environ["CONFIG"], overrides=overrides)
 
 module.check_config(cfg)
 tokens = gpus * cfg.data.batch_size * cfg.trainer.accumulate_grad_batches * cfg.max_length

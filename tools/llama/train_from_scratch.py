@@ -19,6 +19,11 @@ script fills with the config and the tokenizer:
     cp -r results/my_run/model results/my_run/model_1000
     python tools/extract_model.py results/my_run/checkpoints/spaced/step_000001000.ckpt \
         results/my_run/model_1000/model.pth
+
+To continue from trained weights instead, use a config that sets ckpt_path and resume_weights_only, such
+as text2semantic_finetune_de.yaml:
+
+    python tools/llama/train_from_scratch.py --config-name text2semantic_finetune_de
 """
 
 from pathlib import Path
@@ -32,7 +37,7 @@ pyrootutils.setup_root(__file__, indicator=".project-root", pythonpath=True)
 from lightning.pytorch.utilities import rank_zero_only
 
 from fish_speech.train import train
-from fish_speech.utils import RankedLogger
+from fish_speech.utils import RankedLogger, get_latest_checkpoint
 from fish_speech.utils.braceexpand import braceexpand
 
 log = RankedLogger(__name__, rank_zero_only=True)
@@ -48,8 +53,30 @@ def find_protos(paths: list[str]) -> set[Path]:
     return files
 
 
+def resolve_ckpt_path(cfg: DictConfig) -> None:
+    """ckpt_path may be a folder holding one .ckpt, such as checkpoints/best, whose file name changes."""
+
+    # A run that has started resumes from its own checkpoints, and ckpt_path is not used
+    if cfg.get("ckpt_path") is None or get_latest_checkpoint(cfg.paths.ckpt_dir):
+        return
+
+    path = Path(cfg.ckpt_path)
+    if path.is_dir():
+        files = sorted(path.glob("*.ckpt"))
+        if len(files) != 1:
+            raise FileNotFoundError(f"Expected one .ckpt in ckpt_path {path}, found {len(files)}")
+        path = files[0]
+
+    if not path.is_file():
+        raise FileNotFoundError(f"No checkpoint at ckpt_path {path}")
+
+    cfg.ckpt_path = str(path)
+
+
 def check_config(cfg: DictConfig) -> None:
     """Fail before the training starts, not in a data loading worker."""
+
+    resolve_ckpt_path(cfg)
 
     if not Path(cfg.tokenizer_path).is_file():
         raise FileNotFoundError(
