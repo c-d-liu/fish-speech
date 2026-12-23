@@ -16,6 +16,10 @@ frame (mean of the 8 codebooks) and per utterance (mean of all its tokens).
     python tools/llama/checkpoint_surprisal.py data/emilia_en/val --kind best      # checkpoints/best only
 
 On SLURM, tools/llama/checkpoint_surprisal.sh checks the arguments on the login node and submits the job.
+The figures need matplotlib. Without it the job writes everything else; draw them later from the output folder,
+for example after copying it from the cluster (no model or protos needed):
+
+    python tools/llama/checkpoint_surprisal.py --plot results/surprisal/emilia_en_val
 
 Checkpoints are taken from results/<run>/checkpoints/<kind> (--kind, default spaced), the model config and
 tokenizer from results/<run>/model. A checkpoint of checkpoints/best with the same step as one in spaced is
@@ -410,10 +414,47 @@ def plot(rows: list[dict], run: str, reference_label: str, method: str, note: st
     plt.close(fig)
 
 
+def plot_all(rows: list[dict], out: Path, reference_label: str, method: str, note: str) -> None:
+    """comparison_<run>.png for every run, if matplotlib is installed."""
+    try:
+        import matplotlib  # noqa: F401
+    except ImportError:
+        print(f"\nNo matplotlib, the figures are left out. To draw them where matplotlib is installed:\n"
+              f"    python tools/llama/checkpoint_surprisal.py --plot {out}")
+        return
+    for run in dict.fromkeys(r["run"] for r in rows):
+        plot(rows, run, reference_label, method, note, out / f"comparison_{run}.png")
+    print(f"Saved comparison_<run>.png in {out}")
+
+
+def plot_folder(out: Path, method: str) -> None:
+    """The figures from the comparison.csv and info.json files of an output folder."""
+    path = out / "comparison.csv"
+    if not path.is_file():
+        raise SystemExit(f"No {path}: run the comparison first")
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        r["step"], r["n"] = int(r["step"]), int(r["n"])
+        for k in ("mean", "ref_mean", "mean_diff", "rmse", "pearson", "spearman"):
+            r[k] = float(r[k])
+
+    # The reference is the scored model without a run
+    infos = [json.loads(p.read_text()) for p in out.glob("*/info.json")]
+    reference = next((i for i in infos if i["run"] is None), None)
+    reference_label = reference["label"] if reference else "reference"
+    protos = Path(reference["settings"]["protos"]).name if reference else out.name
+    first = rows[0]["label"]
+    n = {r["level"]: r["n"] for r in rows if r["label"] == first and r["codebook"] == "all" and r["measure"] == "cas"}
+    note = f"{n['utterance']} utterances, {n['token']} codebook tokens of {protos}."
+    plot_all(rows, out, reference_label, method, note)
+
+
 # ----------------------------------------------------------------------------
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("protos", type=Path, help="Folder with .protos files (searched recursively), or one file")
+    parser.add_argument("protos", type=Path, nargs="?",
+                        help="Folder with .protos files (searched recursively), or one file")
     parser.add_argument("--runs", type=Path, nargs="+", default=None,
                         help="Run folders (default: every folder in results/ with checkpoints of --kind)")
     parser.add_argument("--kind", nargs="+", default=["spaced"], choices=["spaced", "best"],
@@ -440,8 +481,16 @@ def main():
     parser.add_argument("--check", action="store_true",
                         help="Check the checkpoints, the protos and the results in --out, and exit without "
                              "loading a model (used by checkpoint_surprisal.sh on the login node)")
+    parser.add_argument("--plot", type=Path, metavar="OUT", default=None,
+                        help="Only draw the figures of an output folder from its comparison.csv, "
+                             "without protos or models")
     args = parser.parse_args()
 
+    if args.plot is not None:
+        plot_folder(args.plot, args.method)
+        return
+    if args.protos is None:
+        parser.error("the protos folder is required, unless --plot is given")
     if not args.protos.exists():
         parser.error(f"{args.protos} not found")
     missing = [f for f in ("model.pth", "config.json", *TOKENIZER_FILES) if not (args.reference / f).is_file()]
@@ -585,9 +634,8 @@ def main():
               + "   " + "".join(f"{get(model.label, m, 'frame')[args.method]:>9.3f}" for m in MEASURES))
 
     note = f"{len(utterances)} utterances, {offsets[-1] * num_codebooks} codebook tokens of {args.protos}."
-    for run in dict.fromkeys(m.run for m in checkpoints):
-        plot(rows, run, args.reference_label, args.method, note, args.out / f"comparison_{run}.png")
-    print(f"\nSaved {args.out / 'comparison.csv'} and comparison_<run>.png in {args.out}")
+    print(f"\nSaved {args.out / 'comparison.csv'}")
+    plot_all(rows, args.out, args.reference_label, args.method, note)
 
 
 if __name__ == "__main__":
