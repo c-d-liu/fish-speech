@@ -16,9 +16,12 @@ Run it from the fish-speech folder, on a GPU:
 On SLURM, generate_emilia.sh checks the setup on the login node and submits the job:
 
     bash tools/llama/generate_emilia.sh --run results/emilia_en_9ep
+    DATASET=emilia_de bash tools/llama/generate_emilia.sh --run results/emilia_de_9ep
 
 Without --checkpoints every .ckpt under <run>/checkpoints is used. The model config and tokenizer are read
-from <run>/model, which train_from_scratch.py writes. Output, in <run>/samples unless --output is given:
+from <run>/model, which train_from_scratch.py writes. The clips are taken from --data (default
+data/emilia_en). Output, unless --output is given, in <run>/samples for data/emilia_en and in
+<run>/samples_<name> for another --data, such as <run>/samples_emilia_de:
 
     references/<split>_<k>_prompt.wav   the prompt clip, decoded from its codes
     references/<split>_<k>_target.wav   the target clip, decoded from its codes (the codec's upper bound)
@@ -56,6 +59,7 @@ from fish_speech.models.vqgan.inference import load_model as load_codec
 from fish_speech.text.clean import clean_text
 
 FRAME_RATE = 44100 / 2048  # codec frames per second
+DEFAULT_DATA = Path("data/emilia_en")
 
 
 # ----------------------------------------------------------------------------
@@ -255,12 +259,14 @@ def write_index(output: Path, clips: list[dict], tags: list[str], results: dict)
               help="Checkpoints to use, default all .ckpt under <run>/checkpoints")
 @click.option("--model-dir", type=click.Path(path_type=Path, exists=True, file_okay=False), default=None,
               help="config.json and tokenizer.tiktoken, default <run>/model")
-@click.option("--data", type=click.Path(path_type=Path, exists=True, file_okay=False), default="data/emilia_en")
+@click.option("--data", type=click.Path(path_type=Path, exists=True, file_okay=False), default=DEFAULT_DATA,
+              help="Folder with the split subfolders of .protos files")
 @click.option("--splits", default="train,val", help="Comma separated subfolders of --data")
 @click.option("--num-speakers", type=int, default=10, help="Per split, one clip pair each")
 @click.option("--prompt-seconds", type=(float, float), default=(4.0, 10.0), help="Duration range of a prompt")
 @click.option("--target-seconds", type=(float, float), default=(3.0, 15.0), help="Duration range of a target")
-@click.option("--output", type=click.Path(path_type=Path), default=None, help="Default <run>/samples")
+@click.option("--output", type=click.Path(path_type=Path), default=None,
+              help="Default <run>/samples, or <run>/samples_<name of --data> for another --data")
 @click.option("--codec-checkpoint", type=click.Path(path_type=Path, exists=True),
               default="checkpoints/fish-speech-1.5/firefly-gan-vq-fsq-8x1024-21hz-generator.pth")
 # Sampling, as in the CLI of inference.py
@@ -282,7 +288,9 @@ def main(run, checkpoints, model_dir, data, splits, num_speakers, prompt_seconds
          codec_checkpoint, max_new_tokens, top_p, repetition_penalty, temperature, iterative_prompt,
          chunk_length, seed, device, half, compile, check):
     model_dir = model_dir or run / "model"
-    output = output or run / "samples"
+    if output is None:  # samples of another dataset do not overwrite those of the default one
+        same = data.resolve() == DEFAULT_DATA.resolve()
+        output = run / ("samples" if same else f"samples_{data.resolve().name}")
     checkpoints = list(checkpoints) or find_checkpoints(run)
     tags = [checkpoint_tag(p) for p in checkpoints]
     if len(set(tags)) != len(tags):
