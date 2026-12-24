@@ -1,6 +1,7 @@
 """Stream the German part of Emilia from Hugging Face and write Fish-Speech protobuf files, without storing any audio.
 
-The same pipeline as convert.py, for Emilia/DE (90 tars) instead of Emilia/EN.
+The same pipeline as convert.py, for Emilia/DE (90 tars, 38 GB) and Emilia-YODAS/DE (161 tars, 167 GB) instead of
+Emilia/EN. --subset converts only one of them.
 
 Emilia (amphion/Emilia-Dataset, gated) is a set of tars holding one mp3 and one json per clip. Every tar is
 read over HTTP, its clips are decoded in memory and encoded with the Fish-Speech codec, and only the
@@ -11,6 +12,8 @@ transcripts and codes are written:
     <output>/flagged/DE-B000000.tsv    clips whose transcript matches --flag, if any (id, match, kept or the
                                        reason why it was dropped, transcript). Flagged clips are not dropped
     <output>/stats/DE-B000000.json     written last, marks the tar as finished
+
+Both subsets name their tars DE-B000000 and so on, so the files of Emilia-YODAS are called YODAS-DE-B000000.
 
 Speakers with fewer than --min-clips clips are dropped, because a training sequence only has one speaker.
 The clips and speakers in excluded.txt, next to this script, are always left out.
@@ -26,8 +29,9 @@ Run it from the fish-speech folder:
     python tools/emilia/convert_de.py --output data/emilia_de
     python tools/emilia/convert_de.py --output data/emilia_de --exclude excluded.txt   # see search.py
     python tools/emilia/convert_de.py --output data/emilia_de --summary                # progress and totals
+    python tools/emilia/convert_de.py --output data/emilia_yodas_de --subset Emilia-YODAS/DE   # only one subset
 
-Emilia is licensed CC BY-NC 4.0.
+Emilia is licensed CC BY-NC 4.0, Emilia-YODAS CC BY 4.0.
 """
 
 import hashlib
@@ -63,6 +67,8 @@ from fish_speech.datasets.protos.text_data_stream import pack_pb_stream
 
 REPO = "amphion/Emilia-Dataset"
 REVISION = "d7f2f7340a6385696f3766c8049fa920a4707c07"  # pinned, 2025-02-28
+
+SUBSETS = ("Emilia/DE", "Emilia-YODAS/DE")
 
 EXCLUDED = Path(__file__).with_name("excluded.txt")
 
@@ -136,6 +142,13 @@ class HttpStream:
             self.response = None
 
 
+def output_name(path: str) -> str:
+    """Name of the output files of a tar, unique across the subsets."""
+
+    name = Path(path).stem
+    return f"YODAS-{name}" if path.startswith("Emilia-YODAS/") else name
+
+
 def read_clips(path: str) -> Iterator[tuple[dict, bytes]]:
     """Yield the metadata and the mp3 of every clip of a tar."""
 
@@ -153,7 +166,10 @@ def read_clips(path: str) -> Iterator[tuple[dict, bytes]]:
 
                 if {".json", ".mp3"} <= pending[key].keys():
                     clip = pending.pop(key)
-                    yield json.loads(clip[".json"]), clip[".mp3"]
+                    meta = json.loads(clip[".json"])
+                    if "id" not in meta:
+                        meta["id"] = meta.pop("_id")  # Emilia-YODAS
+                    yield meta, clip[".mp3"]
     finally:
         stream.close()
 
@@ -359,7 +375,7 @@ def convert_tar(
     buffer_size: int,
     flag: Optional[re.Pattern],
 ) -> dict:
-    name, begin = Path(path).stem, time.time()
+    name, begin = output_name(path), time.time()
     stats, speakers = Counter(), defaultdict(list)
     flagged = {}
 
@@ -379,7 +395,8 @@ def convert_tar(
 
     data = {"train": [], "val": []}
     for speaker, clips in sorted(speakers.items()):
-        # All clips of a speaker are in the same tar
+        # All clips of a speaker are in the same tar, except that in Emilia-YODAS the last speaker of a tar can
+        # continue in the next one. The two parts are then separate groups, in the same split
         if len(clips) < min_clips:
             stats["drop: few clips"] += len(clips)
             stats["dropped speakers"] += 1
@@ -467,26 +484,40 @@ def list_tars(subset: str) -> list[str]:
     return sorted(f.path for f in files if f.path.endswith(".tar"))
 
 
-def print_summary(output: Path, num_tars: int) -> None:
-    files = sorted((output / "stats").glob("*.json"))
+def print_summary(output: Path, tars: list[str]) -> None:
+    names = [output_name(t) for t in tars]
+    files = [f for x in names if (f := output / "stats" / f"{x}.json").exists()]
     total = Counter()
     for file in files:
         stats = json.loads(file.read_text())
         total.update({k: v for k, v in stats.items() if isinstance(v, int)})
 
-    print(f"{len(files)} of {num_tars} tars finished")
+    print(f"{len(files)} of {len(tars)} tars finished")
     for key, value in sorted(total.items()):
         hours = f"  ({value * 2048 / 44100 / 3600:.1f} h)" if "frames" in key else ""
         print(f"{key:24s} {value:14,d}{hours}")
 
-    for file in sorted((output / "flagged").glob("*.tsv")):
-        print(file.read_text(encoding="utf-8"), end="")
+    for name in names:
+        if (file := output / "flagged" / f"{name}.tsv").exists():
+            print(file.read_text(encoding="utf-8"), end="")
 
 
 @click.command(help=__doc__.split("\n")[0])
 @click.option("--output", type=click.Path(path_type=Path), required=True)
-@click.option("--subset", default="Emilia/DE", help="Folder of the dataset repository")
-@click.option("--tar", "only", multiple=True, help="Convert only these, e.g. DE-B000000")
+@click.option(
+    "--subset",
+    "subsets",
+    multiple=True,
+    default=SUBSETS,
+    show_default=True,
+    help="Folder of the dataset repository, can be repeated",
+)
+@click.option(
+    "--tar",
+    "only",
+    multiple=True,
+    help="Convert only these, e.g. DE-B000000 or YODAS-DE-B000000",
+)
 @click.option(
     "--exclude",
     multiple=True,
@@ -525,7 +556,7 @@ def print_summary(output: Path, num_tars: int) -> None:
 @click.option("--check", is_flag=True, help="Check the setup and exit")
 def main(
     output: Path,
-    subset: str,
+    subsets: tuple[str, ...],
     only: tuple[str, ...],
     exclude: tuple[Path, ...],
     checkpoint_path: str,
@@ -541,12 +572,15 @@ def main(
     summary: bool,
     check: bool,
 ):
-    tars = list_tars(subset)
-    if len(tars) == 0:
-        raise click.ClickException(f"No tars in {subset}")
+    tars = []
+    for subset in subsets:
+        found = list_tars(subset)
+        if len(found) == 0:
+            raise click.ClickException(f"No tars in {subset}")
+        tars += found
 
     if summary:
-        return print_summary(output, len(tars))
+        return print_summary(output, tars)
 
     if check:
         return check_setup(tars[0], checkpoint_path)
@@ -555,10 +589,12 @@ def main(
         raise click.ClickException(f"Shard {shard_id} of {num_shards} does not exist")
 
     if only:
-        tars = [t for t in tars if Path(t).stem in only]
+        tars = [t for t in tars if output_name(t) in only]
 
     tars = tars[shard_id::num_shards]
-    todo = [t for t in tars if not (output / "stats" / f"{Path(t).stem}.json").exists()]
+    todo = [
+        t for t in tars if not (output / "stats" / f"{output_name(t)}.json").exists()
+    ]
     logger.info(f"Shard {shard_id}/{num_shards}: {len(todo)} of {len(tars)} tars to do")
 
     if len(todo) == 0:
@@ -602,7 +638,7 @@ def main(
 
             hours = (stats["train frames"] + stats["val frames"]) * 2048 / 44100 / 3600
             logger.info(
-                f"[{i + 1}/{len(todo)}] {Path(path).stem}: {hours:.1f} h of audio "
+                f"[{i + 1}/{len(todo)}] {output_name(path)}: {hours:.1f} h of audio "
                 f"in {stats['seconds'] / 60:.1f} min"
             )
 

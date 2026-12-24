@@ -1,5 +1,6 @@
 #!/bin/bash
-# Convert the German part of Emilia (Emilia/DE) to Fish-Speech protobuf files as a SLURM array, see convert_de.py.
+# Convert the German part of Emilia (Emilia/DE and Emilia-YODAS/DE) to Fish-Speech protobuf files as a SLURM array,
+# see convert_de.py.
 #
 # Run it on the login node (do not sbatch it), it checks the setup and submits itself:
 #
@@ -9,6 +10,7 @@
 # passed on to convert_de.py, the settings below can be changed in the environment:
 #
 #     OUTPUT=data/emilia_test NUM_SHARDS=1 bash tools/emilia/convert_de.sh --tar DE-B000000
+#     OUTPUT=data/emilia_yodas_de bash tools/emilia/convert_de.sh --subset Emilia-YODAS/DE
 #
 # Progress: python tools/emilia/convert_de.py --output data/emilia_de --summary
 # Logs:     logs/emilia_de_<job>_<task>.log, the totals at the end are in logs/emilia_de_summary_<job>.log
@@ -90,7 +92,7 @@ job="$(sbatch --parsable \
 job="${job%%;*}"  # with several clusters, sbatch prints "id;cluster"
 
 # Runs when all tasks have ended, also after failures
-printf -v summary '%q ' "$PYTHON" tools/emilia/convert_de.py --output "$OUTPUT" --summary
+printf -v summary '%q ' "$PYTHON" tools/emilia/convert_de.py --output "$OUTPUT" --summary "$@"
 sbatch --parsable \
     --dependency="afterany:$job" \
     --job-name=emilia-de-summary \
