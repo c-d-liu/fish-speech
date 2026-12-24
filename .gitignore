@@ -32,3 +32,5 @@ asr-label*
 /.gradio
 *log
 /logs
+temp/
+CLAUDE.md
