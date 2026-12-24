@@ -1,4 +1,5 @@
-# Continue training the Emilia/EN model on Emilia/DE, from its final weights (step 35,000).
+# Continue training the Emilia/EN model on German, Emilia/DE and Emilia-YODAS/DE, from its final weights
+# (step 35,000). The run on Emilia/DE alone was emilia_de_9ep, with this config at commit b78df12.
 # The same settings as text2semantic_pretrain.yaml, except the data, the initial weights, the length of the
 # run, and the warmup and validation interval scaled to it.
 #
@@ -9,11 +10,12 @@ defaults:
   - text2semantic_pretrain
   - _self_
 
-project: emilia_de_9ep   # Outputs go to results/<project>, and the W&B run has this name
+project: emilia_de_yodas_9ep   # Outputs go to results/<project>, and the W&B run has this name
 
-# Converted with tools/emilia/convert_de.py
-train_protos: [data/emilia_de/train]
-val_protos: [data/emilia_de/val]
+# Converted with tools/emilia/convert_de.py, one folder per subset. val/loss is on both, so it cannot be
+# compared with that of emilia_de_9ep
+train_protos: [data/emilia_de/train, data/emilia_yodas_de/train]
+val_protos: [data/emilia_de/val, data/emilia_yodas_de/val]
 
 # Initial weights: the last spaced checkpoint of the English run. Only the weights are loaded: optimizer,
 # learning-rate schedule and step start from zero. Once this run has its own checkpoints, its jobs resume
@@ -21,20 +23,24 @@ val_protos: [data/emilia_de/val]
 ckpt_path: results/emilia_en_9ep/checkpoints/spaced/step_000035000.ckpt
 resume_weights_only: true
 
-num_checkpoints: 10   # in checkpoints/spaced, every 145 steps, the last one at max_steps
+num_checkpoints: 10   # in checkpoints/spaced, every max_steps / 10 steps, the last one at max_steps
 
 trainer:
-  # Optimizer steps for 9 epochs of Emilia/DE (557,539 clips, 103.7M frames = 1,338 h train).
-  # A sequence is one speaker's consecutive clips. Speakers average 4,400 frames, so many sequences end before
-  # 8192: simulating PretrainDataset on the metadata gives a mean of 6,189 real positions (76% filled), of
-  # which 5,047 are frames. 128 sequences per step (2 GPUs x 4 x 16):
-  # 9 x 103.99M frames / (128 x 5,047) = 1,449, rounded up to a multiple of num_checkpoints.
-  max_steps: 1450
-  # In batches: at every spaced checkpoint (every 145 optimizer steps), so each one has a val/loss and the
-  # last step is validated. checkpoints/best is chosen among these 10
+  # Optimizer steps for 9 epochs of the train data, 128 sequences per step (2 GPUs x 4 x 16):
+  #   Emilia/DE           557,539 clips   23,698 speakers   103.7M frames   1,338 h
+  #   Emilia-YODAS/DE   1,904,038 clips   60,045 speakers   407.9M frames   5,262 h
+  # A sequence is one speaker's consecutive clips, and speakers are drawn in proportion to their clips, so 77%
+  # of the sequences are from YODAS. Many end before 8192. Frames per sequence on average: 5,047 on Emilia/DE
+  # (all files), 5,680 on Emilia-YODAS/DE (6 of the 161 files, with tools/llama/estimate_steps.py), 5,537 together.
+  # 9 x 511.6M frames / (128 x 5,537) = 6,497, rounded up to a multiple of num_checkpoints. The exact value,
+  # from all files (about 20 min on the CPU):
+  #     python tools/llama/estimate_steps.py --config-name text2semantic_finetune_de
+  max_steps: 6500
+  # In batches: at every spaced checkpoint (every max_steps / 10 optimizer steps), so each one has a val/loss
+  # and the last step is validated. checkpoints/best is chosen among these 10
   val_check_interval: ${eval:'${trainer.max_steps} // ${num_checkpoints} * ${trainer.accumulate_grad_batches}'}
 
 model:
   lr_scheduler:
     lr_lambda:
-      num_warmup_steps: 150   # about 10% of the run, then cosine decay to 0.1 x lr at max_steps
+      num_warmup_steps: 650   # 10% of the run, then cosine decay to 0.1 x lr at max_steps
